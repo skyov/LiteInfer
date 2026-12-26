@@ -1,0 +1,9 @@
+build/
+*.gguf
+*.safetensors
+*.deb
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
