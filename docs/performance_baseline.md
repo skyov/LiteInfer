@@ -1,4 +1,6 @@
-# LiteInfer 单请求性能基线
+# LiteInfer 逐 token 性能基线
+
+本页记录分块 prefill 之前的实验。当前版本用 `--chunk 1` 复现逐 token 路径，KV 写入已经改为直接写缓存。最新的同卡对照见[分块 prefill 实验](prefill.md)。
 
 ## 测量对象
 
@@ -11,17 +13,17 @@ GGUF 中 170 个矩阵张量的类型为 Q4_K（12）、Q5_0（133）、Q6_K（1
 按 [模型推理说明](model_inference.md) 构建 `build/liteinfer_generate`，然后在 WSL 项目目录运行：
 
 ```bash
-python3 benchmarks/bench_inference.py \
+python3 benchmarks/bench_inference.py --chunk 1 \
   --max-new-tokens 64 --context 256 --repeat 3 --fp32 \
   --output benchmarks/results/qwen2_5_0_5b_short_fp32_control.json
-python3 benchmarks/bench_inference.py \
+python3 benchmarks/bench_inference.py --chunk 1 \
   --max-new-tokens 64 --context 256 --repeat 3 \
   --output benchmarks/results/qwen2_5_0_5b_short_quantized.json
 
-python3 benchmarks/bench_inference.py \
+python3 benchmarks/bench_inference.py --chunk 1 \
   --prompt-repeat 20 --max-new-tokens 32 --context 512 --repeat 3 --fp32 \
   --output benchmarks/results/qwen2_5_0_5b_long_fp32_control.json
-python3 benchmarks/bench_inference.py \
+python3 benchmarks/bench_inference.py --chunk 1 \
   --prompt-repeat 20 --max-new-tokens 32 --context 512 --repeat 3 \
   --output benchmarks/results/qwen2_5_0_5b_long_quantized.json
 ```
@@ -46,7 +48,7 @@ python3 benchmarks/bench_inference.py \
 ## 指标口径与限制
 
 - **模型加载**：构造 `Model`，包括读取权重、上传 GPU 和分配 KV cache。
-- **Prefill**：按 token 逐步处理输入，不是批量矩阵乘法。量化路径在长提示词上的改进小于模型加载阶段；批量 prefill 仍是后续工作。
+- **Prefill**：按 token 逐步处理输入，不是批量矩阵乘法。该组历史结果反映逐 token 的耗时。
 - **首 token 延迟（TTFT）**：从程序开始到最后一个提示 token 计算完首个输出 token，包含 tokenizer、模型加载和 prefill，不包含进程启动。
 - **Decode 步/秒**：首个输出 token 由 prefill 给出；后续 `Model::next()` 的实际计算步数除以这些步骤总耗时。
 - **显存采样增量**：模型加载前空闲显存与加载后、各推理步骤后采到的最低空闲显存之差。受其他进程影响，也可能漏掉短暂峰值；**不是精确进程峰值显存**。

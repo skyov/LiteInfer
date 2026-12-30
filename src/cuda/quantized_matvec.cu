@@ -55,25 +55,39 @@ __device__ __forceinline__ float weight_at(const uint8_t* row, int index) {
     }
 }
 
-template <QuantType type>
-__global__ void matvec_kernel(const uint8_t* weights, const float* input,
-                              float* output, int in) {
+template <QuantType type, int tile>
+__global__ void projection_kernel(const uint8_t* weights, const float* input,
+                              float* output, int in, int out, int tokens) {
     const int row_id = blockIdx.x;
     const int row_bytes = type == QuantType::Q6_K ? (in / 256) * 210 :
                           type == QuantType::Q4_K ? (in / 256) * 144 :
                           (in / 32) * (type == QuantType::Q5_0 ? 22 : 34);
     const uint8_t* row = weights + static_cast<size_t>(row_id) * row_bytes;
-    float sum = 0.0f;
-    for (int i = threadIdx.x; i < in; i += threads)
-        sum += weight_at<type>(row, i) * input[i];
-    __shared__ float partial[threads];
-    partial[threadIdx.x] = sum;
+    const int first = blockIdx.y * tile;
+    float sum[tile] = {};
+    for (int i = threadIdx.x; i < in; i += threads) {
+        const float weight = weight_at<type>(row, i);
+        #pragma unroll
+        for (int t = 0; t < tile; ++t) {
+            if (tile == 1 || first + t < tokens)
+                sum[t] += weight * input[(first + t) * in + i];
+        }
+    }
+    // Reduce each token in the same order as the single-token path.
+    __shared__ float partial[tile][threads];
+    #pragma unroll
+    for (int t = 0; t < tile; ++t) partial[t][threadIdx.x] = sum[t];
     __syncthreads();
     for (int stride = threads / 2; stride; stride /= 2) {
-        if (threadIdx.x < stride) partial[threadIdx.x] += partial[threadIdx.x + stride];
+        if (threadIdx.x < stride) {
+            #pragma unroll
+            for (int t = 0; t < tile; ++t)
+                partial[t][threadIdx.x] += partial[t][threadIdx.x + stride];
+        }
         __syncthreads();
     }
-    if (threadIdx.x == 0) output[row_id] = partial[0];
+    if (threadIdx.x < tile && first + threadIdx.x < tokens)
+        output[(first + threadIdx.x) * out + row_id] = partial[threadIdx.x][0];
 }
 
 template <QuantType type>
@@ -118,27 +132,46 @@ __global__ void argmax_kernel(const float* values, int count, int* result) {
     if (threadIdx.x == 0) *result = best_indices[0];
 }
 
+template <QuantType type>
+void project(const uint8_t* weights, const float* input, float* output,
+             int in, int out, int tokens, cudaStream_t stream) {
+    if (tokens == 1) {
+        projection_kernel<type, 1><<<out, threads, 0, stream>>>(weights, input, output, in, out, 1);
+    } else {
+        constexpr int tile = 8;
+        dim3 grid(out, (tokens + tile - 1) / tile);
+        projection_kernel<type, tile><<<grid, threads, 0, stream>>>(weights, input, output, in, out, tokens);
+    }
+}
+
 }  // namespace
 
 cudaError_t quantized_matvec(const void* weights, QuantType type,
                             const float* input, float* output, int in, int out,
                             cudaStream_t stream) {
-    if (!weights || !input || !output || in <= 0 || out <= 0 ||
+    return quantized_matmul(weights, type, input, output, in, out, 1, stream);
+}
+
+cudaError_t quantized_matmul(const void* weights, QuantType type,
+                            const float* input, float* output, int in, int out,
+                            int tokens, cudaStream_t stream) {
+    if (!weights || !input || !output || in <= 0 || out <= 0 || tokens <= 0 ||
+        tokens > 65535 * 8 || int64_t(tokens) * in > INT32_MAX || int64_t(tokens) * out > INT32_MAX ||
         ((type == QuantType::Q6_K || type == QuantType::Q4_K) ? in % 256 : in % 32))
         return cudaErrorInvalidValue;
     const auto* bytes = static_cast<const uint8_t*>(weights);
     switch (type) {
         case QuantType::Q5_0:
-            matvec_kernel<QuantType::Q5_0><<<out, threads, 0, stream>>>(bytes, input, output, in);
+            project<QuantType::Q5_0>(bytes, input, output, in, out, tokens, stream);
             break;
         case QuantType::Q8_0:
-            matvec_kernel<QuantType::Q8_0><<<out, threads, 0, stream>>>(bytes, input, output, in);
+            project<QuantType::Q8_0>(bytes, input, output, in, out, tokens, stream);
             break;
         case QuantType::Q4_K:
-            matvec_kernel<QuantType::Q4_K><<<out, threads, 0, stream>>>(bytes, input, output, in);
+            project<QuantType::Q4_K>(bytes, input, output, in, out, tokens, stream);
             break;
         case QuantType::Q6_K:
-            matvec_kernel<QuantType::Q6_K><<<out, threads, 0, stream>>>(bytes, input, output, in);
+            project<QuantType::Q6_K>(bytes, input, output, in, out, tokens, stream);
             break;
         default: return cudaErrorInvalidValue;
     }

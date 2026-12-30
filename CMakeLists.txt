@@ -137,6 +137,9 @@ if(LITEINFER_WITH_GGUF)
     target_link_libraries(validate_quantized_matvec PRIVATE liteinfer_gguf liteinfer)
     find_library(LLAMA_LIBRARY NAMES llama
         PATHS "${LITEINFER_GGML_ROOT}/build/bin" NO_DEFAULT_PATH REQUIRED)
+    add_executable(llama_reference tools/llama_reference.cpp)
+    target_include_directories(llama_reference PRIVATE "${LITEINFER_GGML_ROOT}/include")
+    target_link_libraries(llama_reference PRIVATE liteinfer_gguf CUDA::cudart "${LLAMA_LIBRARY}")
     add_executable(liteinfer_generate src/model/generate.cu)
     target_include_directories(liteinfer_generate PRIVATE "${LITEINFER_GGML_ROOT}/include")
     target_link_libraries(liteinfer_generate PRIVATE liteinfer_gguf liteinfer

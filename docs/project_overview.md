@@ -4,7 +4,7 @@
 
 LiteInfer 是一个从 CUDA 算子实验逐步构建的大模型推理项目。当前目标是在单张消费级 NVIDIA GPU 上理解并实现模型推理的计算、显存使用和执行流程，最终形成可复现、适合个人显卡的轻量推理框架。
 
-**当前状态：已能运行 Qwen2.5-0.5B-Instruct 的单请求逐 token 推理，并完成第一轮低显存优化。** 这份 Q4_K_M GGUF 的 Q4_K、Q5_0、Q6_K、Q8_0 矩阵权重以打包格式上传 GPU，由 CUDA 矩阵向量乘法按需解码；FP32 路径保留作对照。
+**当前状态：已能运行 Qwen2.5-0.5B-Instruct 的单请求逐 token 推理，并支持量化分块 prefill。** 这份 Q4_K_M GGUF 的 Q4_K、Q5_0、Q6_K、Q8_0 矩阵权重以打包格式上传 GPU，由 CUDA 矩阵向量乘法按需解码；FP32 路径保留作对照。
 
 ## 2. 已实现的功能
 
@@ -61,7 +61,7 @@ MODEL="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct-GGUF/sna
 ./build/liteinfer_generate "$MODEL" "Say hello." 8 64
 ```
 
-`liteinfer_generate` 参数依次为：模型路径、用户提示词、最多生成 token 数（默认 16）、上下文容量（默认 512）。它使用固定的单用户 Qwen 聊天格式，逐个处理提示词 token，再逐 token 生成；遇到结束 token 或上下文上限时停止。当前只支持贪心 `argmax`，不提供温度、top-k 等采样选项。
+`liteinfer_generate` 参数依次为：模型路径、用户提示词、最多生成 token 数（默认 16）、上下文容量（默认 512）。它使用固定的单用户 Qwen 聊天格式，默认每块处理最多 64 个提示词 token，再逐 token 生成；遇到结束 token 或上下文上限时停止。当前只支持贪心 `argmax`，不提供温度、top-k 等采样选项。
 
 在上述英文短提示词下，本机生成结果为 `Hello! How can I assist you today`。使用相同原始聊天提示词的本机 llama.cpp 贪心参考运行得到相同的短输出；这是一项冒烟验证，不等于所有提示词或长度均已通过逐层数值对照。
 
@@ -69,16 +69,12 @@ MODEL="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct-GGUF/sna
 
 - `ctest --test-dir build --output-on-failure` 当前注册的是推理算子测试，覆盖若干非整块尺寸、原地写入和无效参数；模型生成需按上面的命令单独运行。
 - `tests/test_register.cu` 和 `tests/test_transpose.cu` 可手动运行。`tests/test_gemm.cpp` 目前只是打印标题，**没有验证 GEMM**；转置测试目前不会在数值比较失败时用非零状态退出。这两处需要补齐，不能把当前所有可执行测试都视为 CI 级正确性保证。
-- `benchmarks/` 有 GEMM、转置和访存微基准；现在另有 [端到端性能基线](performance_baseline.md)，记录模型加载、prefill、首 token 延迟、decode 步速和显存采样增量。尚无与 llama.cpp 的同 GPU 公平性能对比。
+- `benchmarks/` 有 GEMM、转置和访存微基准；现在另有 [端到端性能基线](performance_baseline.md)，记录模型加载、prefill、首 token 延迟、decode 步速和显存采样增量。同 GPU 对照和数值验收见 [分块 prefill 实验](prefill.md)。
 
 ## 6. 当前限制与下一阶段
 
-当前仅支持 Qwen2.5-0.5B-Instruct GGUF 的单序列路径；模型参数按该架构接线，接口不是通用模型运行时。提示词 prefill 逐 token 执行，KV cache 仍使用 FP32；不支持 batching、显存预算管理或请求调度。模型运行还依赖外部 llama.cpp 的 GGUF 与 tokenizer 实现。
+当前仅支持 Qwen2.5-0.5B-Instruct GGUF 的单序列路径；模型参数按该架构接线，接口不是通用模型运行时。同一请求内的提示词按块执行，KV cache 使用 FP32。模型运行还依赖外部 llama.cpp 的 GGUF 与 tokenizer 实现。
 
-若项目要继续突出“适合个人显卡”，下一步工作顺序是：
-
-1. 为量化算子建立更广的逐层数值对照，并与 llama.cpp 做同 GPU、同输入的性能对比。
-2. 实现批量 prefill，并把 KV cache 改为 FP16/BF16，再测不同上下文长度下的速度和显存。
-3. 在单请求结果稳定后，设计多请求调度与对外 API，并补齐自动化测试。
+当前实验围绕单卡正确性、量化计算与长输入的内存访问效率展开。
 
 算子接口见 [推理算子说明](inference_ops.md)，GGUF 加载见 [GGUF 加载说明](gguf_loading.md)，当前生成程序见 [模型推理说明](model_inference.md)。

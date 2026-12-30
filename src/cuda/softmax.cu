@@ -22,6 +22,7 @@ __global__ void softmax_kernel(const float* input, float* out, int cols) {
         __syncthreads();
     }
     maximum = partial[0];
+    __syncthreads();  // All warps must read the maximum before partial is reused.
     float sum = 0.0f;
     for (int col = threadIdx.x; col < cols; col += kBlockSize) {
         float value = expf(input[base + col] - maximum);

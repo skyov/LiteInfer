@@ -16,6 +16,7 @@ MEASURES = (
     "tokenizer_ms",
     "model_load_ms",
     "prefill_ms",
+    "prefill_tokens_per_s",
     "ttft_ms",
     "decode_ms",
     "decode_steps_per_s",
@@ -50,8 +51,11 @@ def main() -> int:
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--fp32", action="store_true", help="Use the decoded FP32 control path")
+    parser.add_argument("--chunk", type=int, help="Prefill chunk size, 1..128")
     parser.add_argument("--output", type=Path, help="Save all runs and median results as JSON")
     args = parser.parse_args()
+    if args.chunk is not None and not 1 <= args.chunk <= 128:
+        parser.error("--chunk must be in 1..128")
     if args.model is None or not args.model.is_file():
         parser.error("GGUF model not found; pass --model")
     if args.repeat < 1 or args.prompt_repeat < 1 or args.max_new_tokens < 2 or args.context < 16:
@@ -68,7 +72,8 @@ def main() -> int:
         result = subprocess.run(
             [str(executable), str(args.model), args.prompt,
              str(args.max_new_tokens), str(args.context), "--metrics"] +
-            (["--fp32"] if args.fp32 else []),
+            (["--fp32"] if args.fp32 else []) +
+            (["--chunk", str(args.chunk)] if args.chunk else []),
             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         wall_ms = (time.perf_counter() - started) * 1000.0
@@ -95,6 +100,7 @@ def main() -> int:
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "model": args.model.name,
         "weight_mode": "fp32" if args.fp32 else "quantized",
+        "chunk": runs[0]["chunk"],
         "model_bytes": args.model.stat().st_size,
         "gpu": gpu_info(),
         "prompt": args.prompt,

@@ -18,20 +18,25 @@ cmake --build build -j --target liteinfer_generate
 
 Arguments are model path, user prompt, maximum new tokens (default 16), and
 context capacity (default 512). The prompt is wrapped in a simple Qwen chat
-template. The implementation processes prompt tokens sequentially and uses
-greedy argmax; it is a correctness baseline, not a performance target.
+template. Packed inference processes up to 64 consecutive prompt tokens per
+chunk. Set `--chunk 1` for the sequential baseline or choose a size from 1 to
+128. The FP32 control defaults to one token per chunk. Decode always advances
+one token at a time.
 Intermediate prompt tokens skip the final logits projection. GPU argmax returns
 only the chosen token index to the CPU. Pass `--fp32` after the context argument
 to run the decoded-FP32/cuBLAS control path; `--metrics` prints timing and
-sampled GPU memory use.
+sampled GPU memory use. Use `--trace DIR` with a dedicated existing directory
+to write prompt IDs, greedy decisions (including EOS) and full FP32 logits.
+`--profile` measures prefill stages with CUDA events. Both switches add overhead.
+The comparison script uses `--ignore-eos` to perform a fixed number of steps.
 
 For this GGUF file, the raw prompt `Say hello.` produced
 `Hello! How can I assist you today` in LiteInfer. A short greedy generation
 matched the local llama.cpp reference using the same chat tokens. Different
 sampling settings and prompts require separate comparisons.
 
-Current limits: one sequence, FP32 KV cache, no batched prefill, no GPU
-tokenizer, and a hard-coded simple user chat template. Only the four packed
+The implementation uses one sequence, FP32 KV cache, a CPU tokenizer and a
+fixed single-user chat template. Only the four packed
 weight types in this GGUF have direct CUDA paths; other types use FP32 fallback.
 Model loading is on demand from GGUF. Quantized inference cannot recover
 accuracy lost by the source quantization.

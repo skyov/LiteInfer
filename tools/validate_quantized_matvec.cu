@@ -18,29 +18,41 @@ void validate(const liteinfer::GgufLoader& model, const std::string& name,
               liteinfer::QuantType type) {
     const auto raw = model.read_raw(name);
     const auto decoded = model.read_f32(name);  // ggml's independent CPU decoder
+    const char* expected_type = type == liteinfer::QuantType::Q5_0 ? "q5_0" :
+                                type == liteinfer::QuantType::Q8_0 ? "q8_0" :
+                                type == liteinfer::QuantType::Q4_K ? "q4_K" : "q6_K";
+    if (raw.type != expected_type) throw std::runtime_error("Unexpected GGUF type: " + name);
     const int in = static_cast<int>(raw.shape.at(0));
     const int out = static_cast<int>(raw.shape.at(1));
-    std::vector<float> input(in), actual(out), expected(out);
-    for (int i = 0; i < in; ++i) input[i] = std::sin(i * 0.071f);
-    for (int row = 0; row < out; ++row) {
-        double sum = 0;
-        for (int i = 0; i < in; ++i)
-            sum += static_cast<double>(decoded.values[static_cast<size_t>(row) * in + i]) * input[i];
-        expected[row] = static_cast<float>(sum);
+    // 9 positions exercise one complete tile plus a one-position tail.
+    constexpr int tokens = 9;
+    std::vector<float> input(tokens * in), actual(tokens * out), expected(tokens * out);
+    for (int i = 0; i < tokens * in; ++i) input[i] = std::sin(i * 0.071f);
+    for (int t = 0; t < tokens; ++t) {
+        for (int row = 0; row < out; ++row) {
+            double sum = 0;
+            for (int i = 0; i < in; ++i)
+                sum += static_cast<double>(decoded.values[static_cast<size_t>(row) * in + i]) * input[t * in + i];
+            expected[t * out + row] = static_cast<float>(sum);
+        }
     }
     void *weights = nullptr, *x = nullptr, *y = nullptr;
     check(cudaMalloc(&weights, raw.bytes.size()));
     check(cudaMalloc(&x, input.size() * sizeof(float)));
-    check(cudaMalloc(&y, actual.size() * sizeof(float)));
+    check(cudaMalloc(&y, std::max(actual.size(), input.size()) * sizeof(float)));
     check(cudaMemcpy(weights, raw.bytes.data(), raw.bytes.size(), cudaMemcpyHostToDevice));
     check(cudaMemcpy(x, input.data(), input.size() * sizeof(float), cudaMemcpyHostToDevice));
-    check(liteinfer::quantized_matvec(weights, type, static_cast<float*>(x),
-                                      static_cast<float*>(y), in, out));
-    check(cudaMemcpy(actual.data(), y, actual.size() * sizeof(float), cudaMemcpyDeviceToHost));
     float worst = 0;
-    for (int row = 0; row < out; ++row)
-        worst = std::max(worst, std::abs(actual[row] - expected[row]) /
-                                  (1.0f + std::abs(expected[row])));
+    for (int rows : {1, tokens}) {
+        check(liteinfer::quantized_matmul(weights, type, static_cast<float*>(x),
+                                          static_cast<float*>(y), in, out, rows));
+        check(cudaMemcpy(actual.data(), y, rows * out * sizeof(float), cudaMemcpyDeviceToHost));
+        for (int i = 0; i < rows * out; ++i) {
+            float error = std::abs(actual[i] - expected[i]) / (1.0f + std::abs(expected[i]));
+            if (!std::isfinite(error)) throw std::runtime_error("Nonfinite projection: " + name);
+            worst = std::max(worst, error);
+        }
+    }
     if (type == liteinfer::QuantType::Q5_0) {
         const int token = std::min(5, out - 1);
         check(liteinfer::quantized_embedding(weights, type, static_cast<float*>(y), token, in));
