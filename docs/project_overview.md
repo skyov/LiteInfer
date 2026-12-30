@@ -4,7 +4,7 @@
 
 LiteInfer 是一个从 CUDA 算子实验逐步构建的大模型推理项目。当前目标是在单张消费级 NVIDIA GPU 上理解并实现模型推理的计算、显存使用和执行流程，最终形成可复现、适合个人显卡的轻量推理框架。
 
-**当前状态：已能运行 Qwen2.5-0.5B-Instruct 的单请求逐 token 推理，是正确性原型，尚未完成低显存和性能优化。** 已有的 Q4_K_M GGUF 模型会逐张量解码成 FP32，再上传 GPU；推理阶段没有直接使用 4 位权重计算。因此，模型文件较小不代表运行时仍保持相同的权重显存占用。
+**当前状态：已能运行 Qwen2.5-0.5B-Instruct 的单请求逐 token 推理，并完成第一轮低显存优化。** 这份 Q4_K_M GGUF 的 Q4_K、Q5_0、Q6_K、Q8_0 矩阵权重以打包格式上传 GPU，由 CUDA 矩阵向量乘法按需解码；FP32 路径保留作对照。
 
 ## 2. 已实现的功能
 
@@ -12,9 +12,10 @@ LiteInfer 是一个从 CUDA 算子实验逐步构建的大模型推理项目。�
 | --- | --- | --- |
 | CUDA 基础实验 | FP32 GEMM 的 naive、shared tiling、register tiling、coalesced 版本；矩阵转置；连续访存与 shared memory bank conflict 实验 | `src/cuda/`、`benchmarks/` |
 | 推理算子 | FP32 RMSNorm、按行 softmax、SiLU 门控、相邻通道 RoPE 和 Qwen2 使用的 NeoX RoPE | `src/cuda/`、`include/liteinfer/ops/` |
-| GGUF 读取 | 读取模型元数据，按张量实际类型解码权重为 CPU FP32；依赖本地 ggml | `src/model/gguf_loader.cpp` |
+| GGUF 读取 | 读取模型元数据和原始打包权重，也可用 ggml 解码为 CPU FP32 作对照 | `src/model/gguf_loader.cpp` |
+| 量化直算 | Q4_K、Q5_0、Q6_K、Q8_0 矩阵向量乘法、量化 embedding 读取、GPU argmax | `src/cuda/quantized_matvec.cu` |
 | 单请求生成 | Qwen tokenizer、24 层前向、GQA attention、逐层 KV cache、最终 logits 和贪心选词 | `src/model/generate.cu` |
-| 正确性检查 | 推理算子与 CPU 参考结果比较；真实模型 RMSNorm 权重的 GPU 集成检查 | `tests/test_inference_ops.cu`、`tools/model_op_smoke.cu` |
+| 正确性检查 | 推理算子与 CPU 参考结果比较；真实模型量化矩阵算子与 ggml CPU 解码比较 | `tests/test_inference_ops.cu`、`tools/validate_quantized_matvec.cu` |
 
 生成链路如下：
 
@@ -26,14 +27,14 @@ LiteInfer 是一个从 CUDA 算子实验逐步构建的大模型推理项目。�
         → 最终 RMSNorm → logits → argmax → 下一个 token → 文本
 ```
 
-其中，矩阵向量投影使用 cuBLAS；RMSNorm、RoPE、softmax、SiLU 门控以及 attention 的分数与加权求和由项目 CUDA 代码执行。llama.cpp 用于 GGUF 解析／解码和 tokenizer，不执行上述模型前向。
+其中，默认路径的矩阵向量投影使用项目 CUDA 量化算子，`--fp32` 对照路径使用 cuBLAS。RMSNorm、RoPE、softmax、SiLU 门控以及 attention 的分数与加权求和也由项目 CUDA 代码执行。llama.cpp 用于 GGUF 解析、CPU 对照解码和 tokenizer，不执行上述模型前向。
 
 ## 3. 运行环境与依赖
 
 - Linux 或 WSL2、支持 CUDA 的 NVIDIA GPU、CMake 3.22+、C++17、CUDA Toolkit，以及 CUDA Runtime 和 cuBLAS。
 - 模型生成目标需要一个**已构建**的 llama.cpp checkout，其 `ggml/include/gguf.h`、`include/llama.h`、`build/bin/libggml-base.so` 和 `build/bin/libllama.so` 可用。
 - 当前 `CMakeLists.txt` 将 `CMAKE_CUDA_ARCHITECTURES` 固定为 `120`，对应开发机器。换 GPU 时需修改该配置，并重新运行 CMake 配置与构建。
-- 已在 RTX 5060 Laptop GPU、CUDA 12.8 环境中构建和运行。运行时显存需求取决于 FP32 权重、KV cache 的上下文容量及临时张量；尚未记录峰值显存基线。
+- 已在 RTX 5060 Laptop GPU、CUDA 12.8 环境中构建和运行。运行时显存需求取决于权重格式、FP32 KV cache 的上下文容量及临时张量；已记录显存采样增量，但不是精确进程峰值。
 
 基础算子可单独构建。要构建模型生成程序，在 WSL 中执行：
 
@@ -72,13 +73,12 @@ MODEL="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct-GGUF/sna
 
 ## 6. 当前限制与下一阶段
 
-当前仅支持 Qwen2.5-0.5B-Instruct GGUF 的单序列路径；模型参数按该架构接线，接口不是通用模型运行时。提示词 prefill 逐 token 执行，KV cache 和权重均使用 FP32；不支持 batching、量化权重 GPU 直算、显存预算管理或请求调度。模型运行还依赖外部 llama.cpp 的 GGUF 与 tokenizer 实现。
+当前仅支持 Qwen2.5-0.5B-Instruct GGUF 的单序列路径；模型参数按该架构接线，接口不是通用模型运行时。提示词 prefill 逐 token 执行，KV cache 仍使用 FP32；不支持 batching、显存预算管理或请求调度。模型运行还依赖外部 llama.cpp 的 GGUF 与 tokenizer 实现。
 
-若项目要突出“适合个人显卡”，优先工作顺序是：
+若项目要继续突出“适合个人显卡”，下一步工作顺序是：
 
-1. 建立可重复的端到端基线：准确性对照、首 token 延迟、生成 token/s、加载耗时、峰值显存，并固定模型、提示词、上下文长度与 GPU 条件。
-2. 实现量化 GPU matvec，优先覆盖这份模型实际使用的 Q4_K、Q5_0、Q6_K、Q8_0，减少整模型 FP32 展开的显存成本。
-3. 实现批量 prefill，并把 KV cache 改为 FP16/BF16，再测不同上下文长度下的速度和显存。
-4. 在单请求结果稳定后，设计多请求调度与对外 API；补齐测试、仓库清理和可复现的开源发布说明。
+1. 为量化算子建立更广的逐层数值对照，并与 llama.cpp 做同 GPU、同输入的性能对比。
+2. 实现批量 prefill，并把 KV cache 改为 FP16/BF16，再测不同上下文长度下的速度和显存。
+3. 在单请求结果稳定后，设计多请求调度与对外 API，并补齐自动化测试。
 
 算子接口见 [推理算子说明](inference_ops.md)，GGUF 加载见 [GGUF 加载说明](gguf_loading.md)，当前生成程序见 [模型推理说明](model_inference.md)。

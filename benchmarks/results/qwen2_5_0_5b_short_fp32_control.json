@@ -1,0 +1,67 @@
+{
+  "format_version": 1,
+  "created_utc": "2026-12-27T09:19:48.166384+00:00",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "weight_mode": "fp32",
+  "model_bytes": 491400032,
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU, 8151 MiB",
+  "prompt": "Explain CUDA memory coalescing in detail.",
+  "prompt_repeat": 1,
+  "max_new_tokens": 64,
+  "context": 256,
+  "repeat": 3,
+  "median": {
+    "tokenizer_ms": 185.438,
+    "model_load_ms": 3590.386,
+    "prefill_ms": 309.911,
+    "ttft_ms": 4097.038,
+    "decode_ms": 632.35,
+    "decode_steps_per_s": 99.628,
+    "sampled_gpu_peak_mib": 2568.0,
+    "end_to_end_ms": 4983.354
+  },
+  "runs": [
+    {
+      "tokenizer_ms": 196.741,
+      "model_load_ms": 3590.386,
+      "prefill_ms": 309.911,
+      "ttft_ms": 4097.038,
+      "decode_ms": 646.328,
+      "decode_steps": 63,
+      "decode_steps_per_s": 97.474,
+      "prompt_tokens": 18,
+      "emitted_tokens": 64,
+      "sampled_gpu_peak_mib": 2568.0,
+      "end_to_end_ms": 4983.354,
+      "generated_text": "CUDA memory coalescing is a technique used to improve the performance of parallel computations on GPUs by merging similar memory accesses into a single operation. This technique is particularly useful when multiple threads are accessing the same memory locations, as it can significantly reduce the number of memory accesses required.\n\nHere's a detailed explanation of CUDA memory co"
+    },
+    {
+      "tokenizer_ms": 163.846,
+      "model_load_ms": 3455.59,
+      "prefill_ms": 278.084,
+      "ttft_ms": 3897.52,
+      "decode_ms": 629.489,
+      "decode_steps": 63,
+      "decode_steps_per_s": 100.081,
+      "prompt_tokens": 18,
+      "emitted_tokens": 64,
+      "sampled_gpu_peak_mib": 2568.0,
+      "end_to_end_ms": 4774.281,
+      "generated_text": "CUDA memory coalescing is a technique used to improve the performance of parallel computations on GPUs by merging similar memory accesses into a single operation. This technique is particularly useful when multiple threads are accessing the same memory locations, as it can significantly reduce the number of memory accesses required.\n\nHere's a detailed explanation of CUDA memory co"
+    },
+    {
+      "tokenizer_ms": 185.438,
+      "model_load_ms": 3870.667,
+      "prefill_ms": 415.609,
+      "ttft_ms": 4471.714,
+      "decode_ms": 632.35,
+      "decode_steps": 63,
+      "decode_steps_per_s": 99.628,
+      "prompt_tokens": 18,
+      "emitted_tokens": 64,
+      "sampled_gpu_peak_mib": 2568.0,
+      "end_to_end_ms": 5349.322,
+      "generated_text": "CUDA memory coalescing is a technique used to improve the performance of parallel computations on GPUs by merging similar memory accesses into a single operation. This technique is particularly useful when multiple threads are accessing the same memory locations, as it can significantly reduce the number of memory accesses required.\n\nHere's a detailed explanation of CUDA memory co"
+    }
+  ]
+}

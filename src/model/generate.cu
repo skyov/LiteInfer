@@ -3,6 +3,7 @@
 #include "liteinfer/ops/normalization.h"
 #include "liteinfer/ops/rope.h"
 #include "liteinfer/ops/softmax.h"
+#include "liteinfer/ops/quantized_matvec.h"
 
 #include <llama.h>
 #include <cublas_v2.h>
@@ -69,7 +70,8 @@ __global__ void context_kernel(const float* scores, const float* cache, float* o
 //    - `context_(context)`：把传入的上下文参数保存到成员 `context_`
 class Model {
 public:
-    Model(const std::string& path, int context) : gguf_(path), context_(context) {
+    Model(const std::string& path, int context, bool fp32)
+        : gguf_(path), context_(context), fp32_(fp32) {
         try {
         hidden_ = gguf_.u32("qwen2.embedding_length");
         heads_ = gguf_.u32("qwen2.attention.head_count");
@@ -82,26 +84,26 @@ public:
             hidden_ % heads_ || heads_ % kv_heads_ || hidden_ / heads_ > 1024)
             throw std::runtime_error("Unsupported model dimensions or context");
         head_dim_ = hidden_ / heads_;
-        auto embed = gguf_.read_f32("token_embd.weight");
+        auto embed = gguf_.read_raw("token_embd.weight");
         vocab_size_ = embed.shape.at(1);
-        embedding_ = upload(embed, hidden_, vocab_size_);
-        output_ = load("output.weight", hidden_, vocab_size_);
+        embedding_ = load_matrix(embed, hidden_, vocab_size_);
+        output_ = load_matrix("output.weight", hidden_, vocab_size_);
         output_norm_ = load("output_norm.weight", hidden_);
         for (int i = 0; i < layers_; ++i) {
             std::string p = "blk." + std::to_string(i) + ".";
             Layer layer{};
             layer.attn_norm = load(p + "attn_norm.weight", hidden_);
             layer.ffn_norm = load(p + "ffn_norm.weight", hidden_);
-            layer.q = load(p + "attn_q.weight", hidden_, hidden_);
-            layer.k = load(p + "attn_k.weight", hidden_, kv_heads_ * head_dim_);
-            layer.v = load(p + "attn_v.weight", hidden_, kv_heads_ * head_dim_);
+            layer.q = load_matrix(p + "attn_q.weight", hidden_, hidden_);
+            layer.k = load_matrix(p + "attn_k.weight", hidden_, kv_heads_ * head_dim_);
+            layer.v = load_matrix(p + "attn_v.weight", hidden_, kv_heads_ * head_dim_);
             layer.q_bias = load(p + "attn_q.bias", hidden_);
             layer.k_bias = load(p + "attn_k.bias", kv_heads_ * head_dim_);
             layer.v_bias = load(p + "attn_v.bias", kv_heads_ * head_dim_);
-            layer.attn_out = load(p + "attn_output.weight", hidden_, hidden_);
-            layer.gate = load(p + "ffn_gate.weight", hidden_, ffn_);
-            layer.up = load(p + "ffn_up.weight", hidden_, ffn_);
-            layer.down = load(p + "ffn_down.weight", ffn_, hidden_);
+            layer.attn_out = load_matrix(p + "attn_output.weight", hidden_, hidden_);
+            layer.gate = load_matrix(p + "ffn_gate.weight", hidden_, ffn_);
+            layer.up = load_matrix(p + "ffn_up.weight", hidden_, ffn_);
+            layer.down = load_matrix(p + "ffn_down.weight", ffn_, hidden_);
             layer.k_cache = alloc(static_cast<size_t>(context_) * kv_heads_ * head_dim_);
             layer.v_cache = alloc(static_cast<size_t>(context_) * kv_heads_ * head_dim_);
             blocks_.push_back(layer);
@@ -113,6 +115,7 @@ public:
         attn_ = temp(hidden_); projected_ = temp(hidden_);
         gate_ = temp(ffn_); up_ = temp(ffn_); mlp_ = temp(hidden_);
         logits_ = temp(vocab_size_);
+        token_index_ = static_cast<int*>(alloc_bytes(sizeof(int)));
         std::vector<float> cs(static_cast<size_t>(context_) * head_dim_ / 2);
         std::vector<float> sn(cs.size());
         for (int pos = 0; pos < context_; ++pos)
@@ -127,22 +130,28 @@ public:
         check(cublasCreate(&blas_));
         } catch (...) {
             if (blas_) cublasDestroy(blas_);
-            for (float* ptr : allocations_) cudaFree(ptr);
+            for (void* ptr : allocations_) cudaFree(ptr);
             throw;
         }
     }
     ~Model() {
         if (blas_) cublasDestroy(blas_);
-        for (float* ptr : allocations_) cudaFree(ptr);
+        for (void* ptr : allocations_) cudaFree(ptr);
     }
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
 
-    int next(int token, int position) {
+    int next(int token, int position, bool produce_logits = true) {
         if (token < 0 || token >= vocab_size_ || position < 0 || position >= context_)
             throw std::runtime_error("Token or position outside model bounds");
-        embedding_kernel<<<(hidden_ + 255) / 256, 256>>>(embedding_, state_, token, hidden_);
-        check(cudaGetLastError());
+        if (embedding_.packed) {
+            check(liteinfer::quantized_embedding(embedding_.data, embedding_.quant,
+                                                state_, token, hidden_));
+        } else {
+            embedding_kernel<<<(hidden_ + 255) / 256, 256>>>(
+                static_cast<const float*>(embedding_.data), state_, token, hidden_);
+            check(cudaGetLastError());
+        }
         for (const Layer& b : blocks_) {
             //模型开始计算
             check(liteinfer::rms_norm_f32(state_, b.attn_norm, norm_, 1, hidden_, epsilon_));
@@ -172,22 +181,32 @@ public:
             matvec(b.down, gate_, mlp_, ffn_, hidden_);
             add(state_, mlp_, hidden_);
         }
+        if (!produce_logits) return -1;
         check(liteinfer::rms_norm_f32(state_, output_norm_, norm_, 1, hidden_, epsilon_));
         matvec(output_, norm_, logits_, hidden_, vocab_size_);
-        std::vector<float> logits(vocab_size_);
-        check(cudaMemcpy(logits.data(), logits_, logits.size() * sizeof(float), cudaMemcpyDeviceToHost));
-        return std::max_element(logits.begin(), logits.end()) - logits.begin();
+        int result = 0;
+        check(liteinfer::argmax_f32(logits_, vocab_size_, token_index_, &result));
+        return result;
     }
 private:
-    struct Layer {
-        float *attn_norm, *ffn_norm, *q, *k, *v, *q_bias, *k_bias, *v_bias;
-        float *attn_out, *gate, *up, *down, *k_cache, *v_cache;
+    struct Matrix {
+        void* data = nullptr;
+        liteinfer::QuantType quant = liteinfer::QuantType::Q5_0;
+        bool packed = false;
     };
-    float* alloc(size_t count) {
-        float* ptr = nullptr;
-        check(cudaMalloc(&ptr, count * sizeof(float)));
+    struct Layer {
+        float *attn_norm, *ffn_norm, *q_bias, *k_bias, *v_bias;
+        Matrix q, k, v, attn_out, gate, up, down;
+        float *k_cache, *v_cache;
+    };
+    void* alloc_bytes(size_t count) {
+        void* ptr = nullptr;
+        check(cudaMalloc(&ptr, count));
         allocations_.push_back(ptr);
         return ptr;
+    }
+    float* alloc(size_t count) {
+        return static_cast<float*>(alloc_bytes(count * sizeof(float)));
     }
     float* upload(const liteinfer::GgufTensor& t, int input, int output = 1) {
         if (t.values.size() != static_cast<size_t>(input) * output ||
@@ -200,10 +219,42 @@ private:
     float* load(const std::string& name, int input, int output = 1) {
         return upload(gguf_.read_f32(name), input, output);
     }
+    Matrix load_matrix(const std::string& name, int input, int output) {
+        return load_matrix(gguf_.read_raw(name), input, output);
+    }
+    Matrix load_matrix(const liteinfer::GgufRawTensor& raw, int input, int output) {
+        const std::string& name = raw.name;
+        if (raw.shape.size() != 2 || raw.shape[0] != input || raw.shape[1] != output)
+            throw std::runtime_error("Unexpected GGUF matrix shape: " + name);
+        liteinfer::QuantType type = liteinfer::QuantType::Q5_0;
+        size_t bytes_per_block = 0, block_size = 32;
+        if (raw.type == "q5_0") { bytes_per_block = 22; }
+        else if (raw.type == "q8_0") { type = liteinfer::QuantType::Q8_0; bytes_per_block = 34; }
+        else if (raw.type == "q6_K") {
+            type = liteinfer::QuantType::Q6_K; bytes_per_block = 210; block_size = 256;
+        }
+        else if (raw.type == "q4_K") {
+            type = liteinfer::QuantType::Q4_K; bytes_per_block = 144; block_size = 256;
+        }
+        if (!fp32_ && bytes_per_block && input % block_size == 0) {
+            const size_t expected = static_cast<size_t>(input / block_size) * output * bytes_per_block;
+            if (raw.bytes.size() != expected)
+                throw std::runtime_error("Unexpected GGUF packed matrix size: " + name);
+            void* data = alloc_bytes(raw.bytes.size());
+            check(cudaMemcpy(data, raw.bytes.data(), raw.bytes.size(), cudaMemcpyHostToDevice));
+            return {data, type, true};
+        }
+        return {upload(gguf_.read_f32(name), input, output), type, false};
+    }
     //这里使用的是 cuBLAS 库的矩阵向量乘法函数 cublasSgemv 来实现矩阵向量乘法操作。
-    void matvec(const float* weight, const float* input, float* output, int in, int out) {
+    void matvec(const Matrix& weight, const float* input, float* output, int in, int out) {
+        if (weight.packed) {
+            check(liteinfer::quantized_matvec(weight.data, weight.quant, input, output, in, out));
+            return;
+        }
         const float one = 1.0f, zero = 0.0f;
-        check(cublasSgemv(blas_, CUBLAS_OP_T, in, out, &one, weight, in,
+        check(cublasSgemv(blas_, CUBLAS_OP_T, in, out, &one,
+                          static_cast<const float*>(weight.data), in,
                           input, 1, &zero, output, 1));
     }
     void add(float* output, const float* input, int count) {
@@ -212,19 +263,22 @@ private:
     }
     liteinfer::GgufLoader gguf_;
     int context_, hidden_, heads_, kv_heads_, ffn_, layers_, head_dim_, vocab_size_;
+    bool fp32_;
     float epsilon_;
     cublasHandle_t blas_ = nullptr;
-    std::vector<float*> allocations_;
+    std::vector<void*> allocations_;
     std::vector<Layer> blocks_;
-    float *embedding_, *output_, *output_norm_, *state_, *norm_, *q_, *k_, *v_;
+    Matrix embedding_, output_;
+    float *output_norm_, *state_, *norm_, *q_, *k_, *v_;
     float *scores_, *attn_, *projected_, *gate_, *up_, *mlp_, *logits_, *cos_, *sin_;
+    int* token_index_ = nullptr;
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3 || argc > 6 || (argc == 6 && std::string(argv[5]) != "--metrics")) {
-        std::cerr << "usage: liteinfer_generate <model.gguf> <prompt> [max_new_tokens=16] [context=512] [--metrics]\n";
+    if (argc < 3 || argc > 7) {
+        std::cerr << "usage: liteinfer_generate <model.gguf> <prompt> [max_new_tokens=16] [context=512] [--metrics] [--fp32]\n";
         return 2;
     }
     llama_model* tokenizer = nullptr;
@@ -233,7 +287,13 @@ int main(int argc, char** argv) {
         const auto elapsed_ms = [](Clock::time_point a, Clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
-        const bool metrics = argc == 6;
+        bool metrics = false, fp32 = false;
+        for (int i = 5; i < argc; ++i) {
+            const std::string flag = argv[i];
+            if (flag == "--metrics" && !metrics) metrics = true;
+            else if (flag == "--fp32" && !fp32) fp32 = true;
+            else throw std::runtime_error("Unknown or duplicate option: " + flag);
+        }
         const auto start = Clock::now();
         int new_tokens = argc > 3 ? std::stoi(argv[3]) : 16;
         int context = argc > 4 ? std::stoi(argv[4]) : 512;
@@ -257,7 +317,7 @@ int main(int argc, char** argv) {
             check(cudaMemGetInfo(&free_before, &total_bytes));
             least_free = free_before;
         }
-        Model model(argv[1], context);
+        Model model(argv[1], context, fp32);
         const auto model_loaded = Clock::now();
         const auto sample_memory = [&]() {
             if (!metrics) return;
@@ -268,7 +328,7 @@ int main(int argc, char** argv) {
         sample_memory();
         int next = 0;
         for (int position = 0; position < count; ++position)
-            next = model.next(tokens[position], position);
+            next = model.next(tokens[position], position, position == count - 1);
         const auto prefill_done = Clock::now();
         sample_memory();
         double decode_ms = 0.0;

@@ -1,9 +1,10 @@
 # GGUF model loading
 
-The optional `liteinfer_gguf` module reads GGUF metadata and decodes individual
-weight tensors to host FP32. It uses the GGUF parser and quantization routines
-from a local llama.cpp/ggml checkout. The model file is read on demand; it is
-not copied or modified.
+The optional `liteinfer_gguf` module reads GGUF metadata and individual packed
+weight tensors. Its `read_f32` method can also decode a tensor to host FP32 for
+reference checks. It uses the GGUF parser and quantization routines from a
+local llama.cpp/ggml checkout. The model file is read on demand; it is not
+copied or modified.
 
 ```bash
 cmake -S . -B build -DLITEINFER_WITH_GGUF=ON \

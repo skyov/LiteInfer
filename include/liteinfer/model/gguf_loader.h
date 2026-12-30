@@ -10,6 +10,12 @@ struct GgufTensor {
     std::string type;
     std::vector<float> values;
 };
+struct GgufRawTensor {
+    std::string name;
+    std::vector<int64_t> shape;
+    std::string type;
+    std::vector<uint8_t> bytes;
+};
 class GgufLoader {
 public:
     explicit GgufLoader(const std::string& path);
@@ -33,6 +39,7 @@ public:
     float f32(const std::string& key) const;
     std::string str(const std::string& key) const;
     GgufTensor read_f32(const std::string& name) const;
+    GgufRawTensor read_raw(const std::string& name) const;
 private:
     std::string path_;
     gguf_context* ctx_ = nullptr;

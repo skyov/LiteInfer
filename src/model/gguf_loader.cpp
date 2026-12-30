@@ -31,13 +31,13 @@ float GgufLoader::f32(const std::string& name) const {
 std::string GgufLoader::str(const std::string& name) const {
     return gguf_get_val_str(ctx_, key(ctx_, name, GGUF_TYPE_STRING));
 }
-GgufTensor GgufLoader::read_f32(const std::string& name) const {
+GgufRawTensor GgufLoader::read_raw(const std::string& name) const {
     auto id = gguf_find_tensor(ctx_, name.c_str());
     if (id < 0) throw std::runtime_error("Missing tensor: " + name);
     auto type = gguf_get_tensor_type(ctx_, id);
     auto traits = ggml_get_type_traits(type);
     if (!traits) throw std::runtime_error("Unsupported type: " + name);
-    GgufTensor result;
+    GgufRawTensor result;
     result.name = name;
     result.type = ggml_type_name(type);
     const auto* dims = gguf_get_tensor_ne(ctx_, id);
@@ -52,20 +52,30 @@ GgufTensor GgufLoader::read_f32(const std::string& name) const {
     if (count > static_cast<size_t>(std::numeric_limits<int64_t>::max()))
         throw std::runtime_error("Tensor too large: " + name);
     const size_t bytes = gguf_get_tensor_size(ctx_, id);
-    std::vector<char> raw(bytes);
+    result.bytes.resize(bytes);
     std::ifstream file(path_, std::ios::binary);
     file.seekg(gguf_get_data_offset(ctx_) + gguf_get_tensor_offset(ctx_, id));
-    file.read(raw.data(), bytes);
+    file.read(reinterpret_cast<char*>(result.bytes.data()), bytes);
     if (static_cast<size_t>(file.gcount()) != bytes)
         throw std::runtime_error("Short tensor read: " + name);
+    return result;
+}
+GgufTensor GgufLoader::read_f32(const std::string& name) const {
+    auto raw = read_raw(name);
+    const auto id = gguf_find_tensor(ctx_, name.c_str());
+    const auto type = gguf_get_tensor_type(ctx_, id);
+    const auto traits = ggml_get_type_traits(type);
+    size_t count = 1;
+    for (int64_t dim : raw.shape) count *= static_cast<size_t>(dim);
+    GgufTensor result{raw.name, raw.shape, raw.type, {}};
     result.values.resize(count);
     if (type == GGML_TYPE_F32) {
-        if (bytes != count * sizeof(float)) throw std::runtime_error("Bad F32 size");
-        std::memcpy(result.values.data(), raw.data(), bytes);
+        if (raw.bytes.size() != count * sizeof(float)) throw std::runtime_error("Bad F32 size");
+        std::memcpy(result.values.data(), raw.bytes.data(), raw.bytes.size());
     } else {
         if (!traits->to_float || count % ggml_blck_size(type) != 0)
             throw std::runtime_error("Cannot decode tensor: " + name);
-        traits->to_float(raw.data(), result.values.data(), count);
+        traits->to_float(raw.bytes.data(), result.values.data(), count);
     }
     return result;
 }

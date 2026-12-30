@@ -31,6 +31,7 @@ add_library(liteinfer STATIC
     src/cuda/normalization.cu
     src/cuda/softmax.cu
     src/cuda/rope.cu
+    src/cuda/quantized_matvec.cu
 )
 
 target_include_directories(liteinfer
@@ -132,6 +133,8 @@ if(LITEINFER_WITH_GGUF)
     target_link_libraries(model_op_smoke PRIVATE liteinfer_gguf liteinfer)
     add_executable(inspect_gguf tools/inspect_gguf.cpp)
     target_link_libraries(inspect_gguf PRIVATE liteinfer_gguf)
+    add_executable(validate_quantized_matvec tools/validate_quantized_matvec.cu)
+    target_link_libraries(validate_quantized_matvec PRIVATE liteinfer_gguf liteinfer)
     find_library(LLAMA_LIBRARY NAMES llama
         PATHS "${LITEINFER_GGML_ROOT}/build/bin" NO_DEFAULT_PATH REQUIRED)
     add_executable(liteinfer_generate src/model/generate.cu)

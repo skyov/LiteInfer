@@ -1,0 +1,67 @@
+{
+  "format_version": 1,
+  "created_utc": "2026-12-27T09:26:23.189450+00:00",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "weight_mode": "quantized",
+  "model_bytes": 491400032,
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU, 8151 MiB",
+  "prompt": "Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail. Explain CUDA memory coalescing in detail.",
+  "prompt_repeat": 20,
+  "max_new_tokens": 32,
+  "context": 512,
+  "repeat": 3,
+  "median": {
+    "tokenizer_ms": 153.335,
+    "model_load_ms": 696.731,
+    "prefill_ms": 1330.618,
+    "ttft_ms": 2208.267,
+    "decode_ms": 260.319,
+    "decode_steps_per_s": 119.085,
+    "sampled_gpu_peak_mib": 570.0,
+    "end_to_end_ms": 2640.062
+  },
+  "runs": [
+    {
+      "tokenizer_ms": 155.816,
+      "model_load_ms": 648.283,
+      "prefill_ms": 1255.649,
+      "ttft_ms": 2059.748,
+      "decode_ms": 233.792,
+      "decode_steps": 31,
+      "decode_steps_per_s": 132.597,
+      "prompt_tokens": 189,
+      "emitted_tokens": 32,
+      "sampled_gpu_peak_mib": 570.0,
+      "end_to_end_ms": 2493.523,
+      "generated_text": "CUDA memory coalescing is a technique used in the NVIDIA CUDA programming model to improve the performance of shared memory access in parallel computing environments. The goal of memory"
+    },
+    {
+      "tokenizer_ms": 151.511,
+      "model_load_ms": 696.731,
+      "prefill_ms": 1401.806,
+      "ttft_ms": 2250.048,
+      "decode_ms": 260.319,
+      "decode_steps": 31,
+      "decode_steps_per_s": 119.085,
+      "prompt_tokens": 189,
+      "emitted_tokens": 32,
+      "sampled_gpu_peak_mib": 570.0,
+      "end_to_end_ms": 2681.253,
+      "generated_text": "CUDA memory coalescing is a technique used in the NVIDIA CUDA programming model to improve the performance of shared memory access in parallel computing environments. The goal of memory"
+    },
+    {
+      "tokenizer_ms": 153.335,
+      "model_load_ms": 724.314,
+      "prefill_ms": 1330.618,
+      "ttft_ms": 2208.267,
+      "decode_ms": 266.09,
+      "decode_steps": 31,
+      "decode_steps_per_s": 116.502,
+      "prompt_tokens": 189,
+      "emitted_tokens": 32,
+      "sampled_gpu_peak_mib": 570.0,
+      "end_to_end_ms": 2640.062,
+      "generated_text": "CUDA memory coalescing is a technique used in the NVIDIA CUDA programming model to improve the performance of shared memory access in parallel computing environments. The goal of memory"
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 #include "liteinfer/model/gguf_loader.h"
+#include <ggml.h>
+#include <gguf.h>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 int main(int argc, char** argv) {
     if (argc != 2) { std::cerr << "usage: inspect_gguf <model.gguf>\n"; return 2; }
@@ -27,5 +30,25 @@ int main(int argc, char** argv) {
             for (float v : w.values) if (!std::isfinite(v)) throw std::runtime_error("Nonfinite quantized weight");
             std::cout << w.name << ": " << w.type << ", elements=" << w.values.size() << '\n';
         }
+        for (const char* name : {"token_embd.weight", "output.weight", "blk.0.attn_output.weight",
+                                  "blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"}) {
+            auto raw = model.read_raw(name);
+            std::cout << raw.name << ": " << raw.type << ", bytes=" << raw.bytes.size() << '\n';
+        }
+        gguf_init_params params{};
+        params.no_alloc = true;
+        gguf_context* ctx = gguf_init_from_file(argv[1], params);
+        if (!ctx) throw std::runtime_error("Cannot reopen GGUF metadata");
+        std::map<std::string, int> counts;
+        for (int64_t i = 0; i < gguf_get_n_tensors(ctx); ++i) {
+            const std::string type = ggml_type_name(gguf_get_tensor_type(ctx, i));
+            ++counts[type];
+            if (type == "q4_K" && counts[type] == 1)
+                std::cout << "first q4_K tensor: " << gguf_get_tensor_name(ctx, i) << '\n';
+        }
+        gguf_free(ctx);
+        std::cout << "tensor types:";
+        for (const auto& item : counts) std::cout << ' ' << item.first << '=' << item.second;
+        std::cout << '\n';
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

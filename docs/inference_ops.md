@@ -1,5 +1,10 @@
 # FP32 inference operators
 
+Packed GGUF matrix-vector operators for Q4_K, Q5_0, Q6_K and Q8_0 are declared
+in `include/liteinfer/ops/quantized_matvec.h`. They keep weights compressed on
+the GPU and multiply directly by an FP32 input vector. Use
+`validate_quantized_matvec <model.gguf>` to compare them with ggml's CPU decoder.
+
 The public CUDA entry points are in `include/liteinfer/ops/`. All tensor pointers
 refer to device memory. The functions enqueue work on the supplied CUDA stream
 (the default stream when omitted) and return kernel launch status. Synchronize

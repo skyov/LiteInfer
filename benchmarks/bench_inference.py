@@ -49,6 +49,7 @@ def main() -> int:
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--fp32", action="store_true", help="Use the decoded FP32 control path")
     parser.add_argument("--output", type=Path, help="Save all runs and median results as JSON")
     args = parser.parse_args()
     if args.model is None or not args.model.is_file():
@@ -66,7 +67,8 @@ def main() -> int:
         started = time.perf_counter()
         result = subprocess.run(
             [str(executable), str(args.model), args.prompt,
-             str(args.max_new_tokens), str(args.context), "--metrics"],
+             str(args.max_new_tokens), str(args.context), "--metrics"] +
+            (["--fp32"] if args.fp32 else []),
             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         wall_ms = (time.perf_counter() - started) * 1000.0
@@ -92,6 +94,7 @@ def main() -> int:
         "format_version": 1,
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "model": args.model.name,
+        "weight_mode": "fp32" if args.fp32 else "quantized",
         "model_bytes": args.model.stat().st_size,
         "gpu": gpu_info(),
         "prompt": args.prompt,
